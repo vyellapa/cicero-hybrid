@@ -15,6 +15,60 @@ single-threaded fermi-lite. Empty fermi-lite output falls back to CAP3; failed
 or malformed assembler output stops the stage. `--assembler cap3` uses CAP3
 for every candidate in discovery and annotation.
 
+## Workflow
+
+This diagram describes the Python/Rust workflow in **hybrid mode**. Discovery
+and annotation both assemble read bundles; annotation can reassemble a candidate
+before measuring its final read support.
+
+```mermaid
+flowchart TD
+    Input["Inputs<br/>Coordinate-sorted BAM and BAI<br/>Reference resources and external genome FASTA"]
+    Control["Python orchestration<br/>Shared CPU budget, caches and scratch"]
+    Scan["Scan: Rust and rust-htslib<br/>Collect soft clips, coverage and gene counts"]
+    Prepare["Prepare candidates: Python and Rust<br/>Cluster supported sites and create work chunks"]
+    Discovery["Parallel discovery<br/>Rust read extraction and CAP3 or fermi-lite assembly<br/>BLAT maps assembled contigs"]
+    Merge["Merge discovery outputs<br/>Raw fusion and internal-event candidates"]
+    Annotation["Parallel annotation<br/>Reuse cached reads and coverage; hybrid reassembly<br/>BLAT quantifies read support"]
+    Global["Merge annotation groups<br/>Sample-wide recurrence checks"]
+    Frame["Parallel frame checking: Python and Rust<br/>Transcript and CDS maps; cached sequences<br/>Exact anchors first, BLAT for unresolved alignments"]
+    Rank["Filter and rank: Python and Rust<br/>Indexed lookups and parallel scoring<br/>Global duplicate selection and stable ranking"]
+    Output["final_fusions.txt<br/>Breakpoints, read support, frame, score and rating"]
+
+    Input --> Control --> Scan --> Prepare --> Discovery
+    Discovery --> Merge --> Annotation --> Global --> Frame --> Rank --> Output
+```
+
+### Hybrid assembly policy
+
+The same policy runs independently for each read bundle in **both discovery
+and annotation**. Defaults are 300 bundle reads and ten supporting split reads.
+
+```mermaid
+flowchart TD
+    Bundle["Candidate read bundle"]
+    Gate{"At least 300 bundle reads<br/>and known support of at least 10?"}
+    Cap3["CAP3"]
+    Fermi["fermi-lite<br/>Single-threaded assembly"]
+    Contigs{"Any assembled contigs?"}
+    Mapping["Continue with BLAT<br/>Contig mapping or read-support quantification"]
+    Error["Stop the stage<br/>Preserve failure for inspection"]
+
+    Bundle --> Gate
+    Gate -->|Yes| Fermi
+    Gate -->|Small, weak or unknown support| Cap3
+    Fermi -->|Successful execution| Contigs
+    Contigs -->|Yes| Mapping
+    Contigs -->|Empty output: fall back| Cap3
+    Cap3 --> Mapping
+    Fermi -->|Failure or malformed output| Error
+```
+
+Discovery uses the selected site's soft-clip support count. Annotation uses the
+smaller known positive support count at the candidate endpoints; when no positive
+count is known, it keeps CAP3. These thresholds choose the assembler and do not
+exclude low-support candidates. The common CPU budget includes assembly and BLAT.
+
 ## Build the shared image
 
 Supply the downloaded CICERO reference root containing `Homo_sapiens/`:
